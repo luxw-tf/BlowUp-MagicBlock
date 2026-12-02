@@ -13,7 +13,7 @@ import { Connection, Keypair, PublicKey, type TransactionInstruction } from '@so
 import { segmentClear, selectLayoutFor } from '../src/game/arena';
 import { BotBrain } from '../src/game/bots';
 import { CONFIG } from '../src/game/config';
-import { BOT_CHARACTERS, BOT_NAMES } from '../src/game/content';
+import { BOT_CHARACTERS, LOBBY_NAMES } from '../src/game/content';
 import { add, dist, norm, scale, sub } from '../src/game/math';
 import { holderCanAct, predictMovement, tagCandidates } from '../src/game/sim';
 import type { CharacterId, PlayerState } from '../src/game/types';
@@ -208,7 +208,7 @@ export class MatchRunner {
     const humanSeatList = shuffle(this.seats).slice(0, this.humans.length);
     const humanNames = uniqueNames(this.humans.map((h) => h.name));
     const taken = new Set(humanNames.map((n) => n.toLowerCase()));
-    const botNames = shuffle(BOT_NAMES.filter((n) => !taken.has(n.toLowerCase())));
+    const botNames = shuffle(LOBBY_NAMES.filter((n) => !taken.has(n.toLowerCase())));
     const usedChars = new Set(this.humans.map((h) => h.character));
     const botChars = shuffle([
       ...BOT_CHARACTERS.map((c) => c.id).filter((c) => !usedChars.has(c)),

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { audio } from '../audio/audio';
-import { CHARACTERS, GAME_TITLE, characterDef } from '../game/content';
+import { CHARACTERS, GAME_TITLE, LOBBY_NAMES, characterDef } from '../game/content';
 import type { ParticipantSetup } from '../game/sim';
 import type { CharacterId } from '../game/types';
 import type { Profile } from '../state/settings';
@@ -154,7 +154,7 @@ export function Landing({
   walletControls: React.ReactNode;
   onProfileChange: (profile: Profile) => void;
 }) {
-  const [name, setName] = useState(initial?.name ?? `deckhand${Math.floor(100 + Math.random() * 900)}`);
+  const [name, setName] = useState(() => initial?.name ?? LOBBY_NAMES[Math.floor(Math.random() * LOBBY_NAMES.length)]);
   const [character, setCharacter] = useState<CharacterId>(initial?.character ?? 'frog');
   // Skip the title card for invite links and rejoins: those people came to play.
   const [title, setTitle] = useState(() => !titleSeen && !pendingRoom && !onRejoin && !new URLSearchParams(location.search).has('quick'));

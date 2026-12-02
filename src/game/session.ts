@@ -9,7 +9,7 @@
  */
 import { BotBrain } from './bots';
 import { CONFIG, TICK_DT } from './config';
-import { BOT_CHARACTERS, BOT_NAMES } from './content';
+import { BOT_CHARACTERS, LOBBY_NAMES } from './content';
 import { add, scale } from './math';
 import { createMatch, drainEvents, fulfillRandomness, step, type ParticipantSetup } from './sim';
 import { LAYOUTS, MOODS, WEATHERS, WEATHER_FX, currentWeather, selectLayout, selectMood, selectWeather, weatherFor } from './arena';
@@ -35,7 +35,7 @@ function shuffle<T>(a: T[]): T[] {
 
 export function buildParticipants(local: LocalPlayerSetup, total = 6): ParticipantSetup[] {
   const others = shuffle(BOT_CHARACTERS.filter((c) => c.id !== local.character).map((c) => c.id));
-  const names = shuffle(BOT_NAMES.filter((n) => n.toLowerCase() !== local.name.toLowerCase()));
+  const names = shuffle(LOBBY_NAMES.filter((n) => n.toLowerCase() !== local.name.toLowerCase()));
   const list: ParticipantSetup[] = [{ id: 'p0', name: local.name, character: local.character, isBot: false }];
   for (let i = 1; i < total; i++) {
     list.push({ id: `bot${i}`, name: names[i - 1], character: others[(i - 1) % others.length], isBot: true });
