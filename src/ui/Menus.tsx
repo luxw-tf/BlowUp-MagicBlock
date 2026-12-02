@@ -124,6 +124,7 @@ function TitleScreen({ onStart }: { onStart: () => void }) {
 }
 
 export function Landing({
+  onlineCount,
   initial,
   onPlay,
   onPlayOnline,
@@ -136,6 +137,7 @@ export function Landing({
   walletControls,
   onProfileChange,
 }: {
+  onlineCount: number | null;
   initial: Profile | null;
   onPlay: (p: Profile) => void;
   onPlayOnline: (p: Profile) => void;
@@ -266,7 +268,7 @@ export function Landing({
         <div className="mode-switch" role="tablist" aria-label="Mode">
           {MODES.map((m) => (
             <button key={m.id} role="tab" aria-selected={m.id === mode} className={m.id === mode ? 'on' : ''} onClick={() => setMode(m.id)}>
-              {m.label}
+              {m.label}{m.id === 'online' && onlineCount !== null && ` · ${onlineCount}`}
             </button>
           ))}
         </div>

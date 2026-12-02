@@ -102,12 +102,45 @@ function parseJoin(b: Record<string, unknown>): HumanJoin | { error: string } {
   return { ...human, wallet: linked.wallet };
 }
 
+const viewers = new Map<string, Set<ServerResponse>>();
+
+function broadcastCount() {
+  const message = `data: ${viewers.size}\n\n`;
+  for (const tabs of viewers.values()) {
+    for (const tab of tabs) tab.write(message);
+  }
+}
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
     const method = req.method ?? 'GET';
     if (method === 'OPTIONS') return json(res, 204, {});
+
+    if (method === 'GET' && path === '/api/presence') {
+      const id = url.searchParams.get('id');
+      if (!id || !/^[0-9a-f]{32}$/.test(id)) return json(res, 400, { error: 'Invalid browser ID.' });
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-store, no-transform',
+        'Access-Control-Allow-Origin': '*',
+        'X-Accel-Buffering': 'no',
+      });
+      const tabs = viewers.get(id) ?? new Set<ServerResponse>();
+      viewers.set(id, tabs);
+      tabs.add(res);
+      if (tabs.size === 1) broadcastCount();
+      else res.write(`data: ${viewers.size}\n\n`);
+      res.once('close', () => {
+        tabs.delete(res);
+        if (tabs.size === 0) {
+          viewers.delete(id);
+          broadcastCount();
+        }
+      });
+      return;
+    }
 
     if (method === 'GET' && path === '/api/health') {
       return json(res, 200, { ok: true, authority: authority.publicKey.toBase58(), active: lobby.activeMatches(), queueWindowMs: QUEUE_WINDOW_MS });

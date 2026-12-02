@@ -6,7 +6,7 @@ import type { ParticipantSetup } from './game/sim';
 import { GameView } from './ui/GameView';
 import { Landing, Lobby } from './ui/Menus';
 import { OnlineLobby } from './ui/OnlineLobby';
-import { rejoinMatch } from './ui/onlineFlow';
+import { LOBBY_URL, rejoinMatch } from './ui/onlineFlow';
 import { RoomScreen } from './ui/RoomScreen';
 import { createTutorialSession, TutorialCoach } from './ui/Tutorial';
 import type { GameSession as LocalSession } from './game/session';
@@ -29,6 +29,25 @@ const params = new URLSearchParams(location.search);
 const inviteCode = /^[A-Za-z0-9]{5}$/.test(params.get('room') ?? '') ? params.get('room')!.toUpperCase() : null;
 
 export default function App() {
+  const [onlineCount, setOnlineCount] = useState<number | null>(null);
+  useEffect(() => {
+    const storageKey = 'blowup.presence';
+    let id;
+    try {
+      id = localStorage.getItem(storageKey);
+      if (!id || !/^[0-9a-f]{32}$/.test(id)) {
+        id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem(storageKey, id);
+      }
+    } catch {
+      return;
+    }
+    const stream = new EventSource(`${LOBBY_URL}/api/presence?id=${id}`);
+    stream.onmessage = event => setOnlineCount(Number(event.data));
+    stream.onerror = () => setOnlineCount(null);
+    return () => stream.close();
+  }, []);
+
   const [profile, setProfile] = useState<Profile | null>(loadProfile);
   const [pendingRoom, setPendingRoom] = useState<string | null>(inviteCode);
   const [rejoinId, setRejoinId] = useState<string | null>(activeMatchId);
@@ -172,6 +191,7 @@ export default function App() {
     if (screen.kind === 'landing')
       menu = (
         <Landing
+          onlineCount={onlineCount}
           initial={profile}
           onPlay={quickPlay}
           onPlayOnline={playOnline}
