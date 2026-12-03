@@ -13,6 +13,7 @@
  *   POST   /api/rooms/:code/settings   { ticket, botFill }   (host)
  *   POST   /api/rooms/:code/start      { ticket }            (host)
  *   GET    /api/matches/:id            → status, roster, ER endpoint, takeovers, result
+ *   POST   /api/matches/:id/ready      → mark the ticket's arena loaded
  *
  * Join payload: { name, character, identity, session, sessionExpiry }.
  */
@@ -191,6 +192,13 @@ const server = createServer(async (req, res) => {
           return json(res, 'error' in r ? 409 : 200, r);
         }
       }
+    }
+
+    m = /^\/api\/matches\/([a-z0-9]+)\/ready$/.exec(path);
+    if (m && method === 'POST') {
+      const { ticket } = await readBody(req);
+      const ok = typeof ticket === 'string' && lobby.markLoaded(m[1], ticket);
+      return json(res, ok ? 200 : 403, { ok });
     }
 
     m = /^\/api\/matches\/([a-z0-9]+)$/.exec(path);

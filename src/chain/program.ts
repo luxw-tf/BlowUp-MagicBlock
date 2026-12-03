@@ -329,13 +329,19 @@ export interface SendResult {
 }
 
 const blockhashCache = new WeakMap<Connection, { hash: string; at: number }>();
+const pendingBlockhash = new WeakMap<Connection, Promise<string>>();
 
 export async function recentBlockhash(conn: Connection, maxAgeMs = 2_000): Promise<string> {
   const c = blockhashCache.get(conn);
   if (c && performance.now() - c.at < maxAgeMs) return c.hash;
-  const { blockhash } = await conn.getLatestBlockhash();
-  blockhashCache.set(conn, { hash: blockhash, at: performance.now() });
-  return blockhash;
+  const pending = pendingBlockhash.get(conn);
+  if (pending) return pending;
+  const refresh = conn.getLatestBlockhash().then(({ blockhash }) => {
+    blockhashCache.set(conn, { hash: blockhash, at: performance.now() });
+    return blockhash;
+  }).finally(() => pendingBlockhash.delete(conn));
+  pendingBlockhash.set(conn, refresh);
+  return refresh;
 }
 
 /**
@@ -406,6 +412,8 @@ export function watchAccount(
   let last: Uint8Array | null = null;
   let lastSlot = 0;
   let stopped = false;
+  let lastSocketAt = -Infinity;
+  let polling = false;
   const deliver = (data: Uint8Array, slot: number) => {
     if (stopped || slot < lastSlot) return;
     if (last && last.length === data.length && last.every((b, i) => b === data[i])) {
@@ -416,17 +424,25 @@ export function watchAccount(
     lastSlot = slot;
     onData(data, slot);
   };
-  const subId = conn.onAccountChange(key, (info, ctx) => deliver(info.data, ctx.slot), { commitment: 'processed' });
+  const subId = conn.onAccountChange(key, (info, ctx) => {
+    lastSocketAt = performance.now();
+    deliver(info.data, ctx.slot);
+  }, { commitment: 'processed' });
+  const pollMs = opts.pollMs ?? 750;
   const poll = async () => {
+    if (stopped || polling || (last && performance.now() - lastSocketAt < pollMs * 2)) return;
+    polling = true;
     try {
       const r = await conn.getAccountInfoAndContext(key, 'processed');
       if (r.value) deliver(r.value.data, r.context.slot);
     } catch {
       // transient; next poll retries
+    } finally {
+      polling = false;
     }
   };
   void poll();
-  const timer = setInterval(poll, opts.pollMs ?? 750);
+  const timer = setInterval(poll, pollMs);
   return () => {
     stopped = true;
     clearInterval(timer);

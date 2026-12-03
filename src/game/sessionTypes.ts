@@ -39,6 +39,8 @@ export interface SessionLike {
   readonly online: OnlineMatchInfo | null;
   /** The tutorial's practice round: two players, but not a final, so the camera follows you as in open play. */
   readonly practice?: boolean;
+  readonly warmup?: { countdownUntil: number | null; error: string | null };
+  markSceneLoaded?(): void;
   /** Interpolation factor between ticks (0..1). */
   readonly alpha: number;
   renderPos(id: PlayerId): Vec2;

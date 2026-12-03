@@ -86,7 +86,7 @@ export function RoomScreen({
         setRoom(v);
         if (v.status === 'started' && v.matchId) {
           setSetup('creating');
-          const s = await waitForMatch(v.matchId, keys.current!, () => cancelled, setSetup);
+          const s = await waitForMatch(v.matchId, keys.current!, ticket.current!, () => cancelled, setSetup);
           if (s && !handedOff.current) {
             handedOff.current = true;
             onReady(s);

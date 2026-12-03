@@ -2,12 +2,13 @@ import { Keypair } from '@solana/web3.js';
 import { expect, it, vi } from 'vitest';
 import { Lobby, QUEUE_WINDOW_MS } from '../../server/lobby';
 
-const runners = vi.hoisted(() => [] as { status: string; options: { botFill: boolean; quickPlay?: boolean } }[]);
+const runners = vi.hoisted(() => [] as { status: string; options: { botFill: boolean; quickPlay?: boolean }; markLoaded: ReturnType<typeof vi.fn> }[]);
 
 vi.mock('../../server/match-runner', () => ({
   MatchRunner: class {
     readonly id = String(runners.length);
     status = 'creating';
+    markLoaded = vi.fn();
     constructor(_authority: unknown, _players: unknown, readonly options: { botFill: boolean; quickPlay?: boolean }) {
       runners.push(this);
     }
@@ -29,6 +30,9 @@ it('shares three match slots across morning quick play and private rooms', () =>
     const rooms = [1, 2, 3].map((n) => lobby.createRoom(player(`Host ${n}`)));
     for (const { code, ticket } of rooms) expect(lobby.setReady(code, ticket, true)).toBe(true);
     for (const { code, ticket } of rooms.slice(0, 2)) expect(lobby.startRoom(code, ticket)).toHaveProperty('matchId');
+    expect(lobby.markLoaded('0', rooms[1].ticket)).toBe(false);
+    expect(lobby.markLoaded('0', rooms[0].ticket)).toBe(true);
+    expect(runners[0].markLoaded).toHaveBeenCalledTimes(1);
     const queued = lobby.enqueue(player('Quick Play'));
     vi.advanceTimersByTime(QUEUE_WINDOW_MS + 500);
     expect(lobby.ticketView(queued.id)?.status).toBe('matched');

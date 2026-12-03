@@ -64,11 +64,16 @@ class FakeHuman {
     };
   }
 
-  async waitForMatch(matchId: string): Promise<LobbyMatchInfo> {
+  async waitForMatch(matchId: string, tickets: string[]): Promise<LobbyMatchInfo> {
+    let ready = false;
     for (;;) {
       const m = await api<LobbyMatchInfo>(`/api/matches/${matchId}`);
       if (m.status === 'error') throw new Error(`match error: ${m.error}`);
-      if ((m.status === 'starting' || m.status === 'live') && m.erUrl) return m;
+      if (!ready && m.status === 'warmup') {
+        await Promise.all(tickets.map((ticket) => api(`/api/matches/${matchId}/ready`, { ticket })));
+        ready = true;
+      }
+      if (m.status === 'live' && m.erUrl) return m;
       await sleep(400);
     }
   }
@@ -154,7 +159,7 @@ async function scenarioA() {
   }, 30_000);
   check('3 queued humans grouped into one match', !!matchId);
   if (!matchId) return;
-  const info = await humans[0].waitForMatch(matchId);
+  const info = await humans[0].waitForMatch(matchId, tickets);
   const humanSeats = info.roster.filter((r) => !r.isBot);
   check('roster: 3 humans + 3 bots, unique names', humanSeats.length === 3 && info.roster.length === 6 && new Set(info.roster.map((r) => r.name.toLowerCase())).size === 6,
     info.roster.map((r) => `${r.index}:${r.name}${r.isBot ? '(bot)' : ''}`).join(' '));
@@ -248,7 +253,7 @@ async function scenarioB() {
   const view = await api<{ members: unknown[]; botFill: boolean }>(`/api/rooms/${code}?ticket=${t1}`);
   check('room view: 3 members, bot fill off', view.members.length === 3 && view.botFill === false);
   const { matchId } = await api<{ matchId: string }>(`/api/rooms/${code}/start`, { ticket: hostTicket });
-  const info = await host.waitForMatch(matchId);
+  const info = await host.waitForMatch(matchId, [hostTicket, t1, t2]);
   check(
     'room match: 3 humans, no bots, unique names',
     info.roster.length === 3 && info.roster.every((r) => !r.isBot) && new Set(info.roster.map((r) => r.name)).size === 3,

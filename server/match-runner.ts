@@ -38,7 +38,7 @@ import {
   type ChainPlayer,
 } from '../src/chain/program';
 
-export type MatchStatus = 'creating' | 'delegating' | 'starting' | 'live' | 'settling' | 'finished' | 'error';
+export type MatchStatus = 'creating' | 'delegating' | 'warmup' | 'starting' | 'live' | 'settling' | 'finished' | 'error';
 
 export interface HumanJoin {
   name: string;
@@ -57,6 +57,8 @@ interface Bot {
   lastSentAt: number;
   lastSent: { x: number; z: number } | null;
   busyUntil: number; // ms timestamp: pending transfer in flight
+  sending: Set<Promise<unknown>>;
+  transferring?: boolean;
   /** True when this bot is covering for a disconnected human. */
   takeover: boolean;
 }
@@ -125,6 +127,9 @@ export class MatchRunner {
   private crankLagMs: number[] = [];
   private lastRetryAt = 0;
   private lastTickAt = 0;
+  private tickRemainder = 0;
+  private readonly loadedPlayers = new Set<string>();
+  private startsAt: number | null = null;
   private lastTakeoverCheck = 0;
   private takeoverPending = new Set<number>();
   private liveSince = Date.now();
@@ -155,6 +160,7 @@ export class MatchRunner {
     return {
       id: this.id,
       status: this.status,
+      countdownMs: this.startsAt === null ? null : Math.max(0, this.startsAt - Date.now()),
       error: this.error,
       programId: PROGRAM_ID.toBase58(),
       matchId: this.matchId.toString(),
@@ -168,6 +174,10 @@ export class MatchRunner {
       takeovers: [...this.bots.values()].filter((b) => b.takeover).map((b) => b.index),
       result: this.result,
     };
+  }
+
+  markLoaded(identity: PublicKey) {
+    if (this.status === 'warmup') this.loadedPlayers.add(identity.toBase58());
   }
 
   async run() {
@@ -277,6 +287,7 @@ export class MatchRunner {
       seq: 0,
       lastSentAt: 0,
       lastSent: null,
+      sending: new Set(),
       busyUntil: 0,
       takeover,
     };
@@ -321,8 +332,11 @@ export class MatchRunner {
         }),
       );
     }
-    // Give the websocket subscriptions a moment to establish before starting.
-    await sleep(1_000);
+    this.status = 'warmup';
+    const loadBy = Date.now() + 15_000;
+    while (this.loadedPlayers.size < this.humans.length && Date.now() < loadBy) await sleep(100);
+    this.startsAt = Date.now() + 3_000;
+    await sleep(3_000);
 
     this.status = 'starting';
     const r = await sendTx(er, [await this.ix.startMatch(this.authority.publicKey, this.match)], [], this.authority, { confirm: true });
@@ -371,19 +385,21 @@ export class MatchRunner {
     const s = mirror.state;
     const m = mirror.chain;
     const nowMs = performance.now();
-    const dt = Math.min(0.1, (nowMs - this.lastTickAt) / 1000);
+    this.tickRemainder = Math.min(4 * TICK_MS, this.tickRemainder + nowMs - this.lastTickAt);
     this.lastTickAt = nowMs;
-    s.time += dt;
-    mirror.syncTimes();
     if (!m) return false;
     if (m.phase === PHASE.FINISHED) return true;
     if (Date.now() - this.liveSince > MATCH_TIMEOUT_MS) return false;
 
     // Bot geometry uses the process-wide arena. Set it before this match's
     // synchronous bot step because the lobby may be ticking other matches.
-    if (this.bots.size) {
-      selectLayoutFor(this.match.toBase58(), this.opts.quickPlay);
-      for (const bot of this.bots.values()) this.tickBot(bot, nowMs);
+    if (this.bots.size) selectLayoutFor(this.match.toBase58(), this.opts.quickPlay);
+    while (this.tickRemainder >= TICK_MS) {
+      this.tickRemainder -= TICK_MS;
+      s.time += TICK_MS / 1_000;
+      mirror.syncTimes();
+      const flush = this.tickRemainder < TICK_MS;
+      for (const bot of this.bots.values()) this.tickBot(bot, nowMs, flush);
     }
     if (nowMs - this.lastTakeoverCheck > 1_000) {
       this.lastTakeoverCheck = nowMs;
@@ -459,14 +475,15 @@ export class MatchRunner {
 
   // ───────────────────────── bots ─────────────────────────
 
-  private tickBot(bot: Bot, nowMs: number) {
+  private tickBot(bot: Bot, nowMs: number, flush: boolean) {
     const s = this.mirror!.state;
     const p = s.players.find((q) => q.id === playerId(bot.index))!;
     if (!p.alive) return;
     const frame = bot.brain.decide(s);
     predictMovement(s, p, frame);
+    if (!flush) return;
 
-    if (nowMs >= bot.busyUntil && holderCanAct(s, p)) {
+    if (!bot.transferring && nowMs >= bot.busyUntil && holderCanAct(s, p)) {
       if (frame.tag) {
         const target = tagCandidates(s, p, frame.aim)[0];
         if (target) this.botTransfer(bot, p, indexOf(target.id), 0, 0);
@@ -478,16 +495,18 @@ export class MatchRunner {
     }
 
     // Position updates at 10 Hz (absolute positions, validated on-chain).
-    if (nowMs - bot.lastSentAt >= SEND_INTERVAL_MS) {
+    if (bot.sending.size < 3 && !bot.transferring && nowMs - bot.lastSentAt >= SEND_INTERVAL_MS) {
       const moved = !bot.lastSent || dist(bot.lastSent, p.pos) > 0.01;
       if (moved || nowMs - bot.lastSentAt > 1_000) {
         bot.lastSentAt = nowMs;
         bot.lastSent = { ...p.pos };
         const seq = ++bot.seq;
-        void this.ix
+        const sending = this.ix
           .submitInput(bot.session.publicKey, this.match, bot.index, seq, unitsToMm(p.pos.x), unitsToMm(p.pos.z))
           .then((ix) => sendTx(this.er!, [ix], [], bot.session))
-          .catch(() => {});
+          .catch(() => {})
+          .finally(() => { bot.sending.delete(sending); });
+        bot.sending.add(sending);
       }
     }
   }
@@ -520,7 +539,11 @@ export class MatchRunner {
     p.recoverUntil = this.mirror!.state.time + (delayMs + 300) / 1000;
     setTimeout(() => {
       // Flush our latest position first so the on-chain range check sees it.
+      if (!p.alive || this.status !== 'live' || this.bots.get(bot.index) !== bot) return;
+      bot.transferring = true;
       void (async () => {
+        await Promise.all(bot.sending);
+        if (!p.alive || this.status !== 'live' || this.bots.get(bot.index) !== bot) return;
         const seq = ++bot.seq;
         const ixs = [
           await this.ix.submitInput(bot.session.publicKey, this.match, bot.index, seq, unitsToMm(p.pos.x), unitsToMm(p.pos.z)),
@@ -530,7 +553,7 @@ export class MatchRunner {
         bot.lastSent = { ...p.pos };
         const r = await sendTx(this.er!, ixs, [], bot.session, { confirm: true, timeoutMs: 5_000 });
         if (r.err && !/StaleSequence|ImpossibleMovement|NotSessionKey/.test(r.err)) this.log(`bot ${bot.index} → ${target} rejected: ${r.err}`);
-      })().catch(() => {});
+      })().catch(() => {}).finally(() => { bot.transferring = false; });
     }, delayMs);
   }
 

@@ -2,7 +2,7 @@ import { BN, BorshAccountsCoder } from '@coral-xyz/anchor';
 import { Connection, Keypair, PublicKey, type AccountInfo } from '@solana/web3.js';
 import { describe, expect, it, vi } from 'vitest';
 import { waitForMatchAccounts } from '../../server/match-readiness';
-import { IDL, instructions, pda, PHASE, PROGRAM_ID, sendTx } from './program';
+import { IDL, instructions, pda, PHASE, PROGRAM_ID, recentBlockhash, sendTx } from './program';
 
 async function roomFixture() {
   const match = pda.match(41n);
@@ -105,4 +105,12 @@ it('rebroadcasts identical bytes and waits for the requested confirmation', asyn
   expect(send).toHaveBeenCalledTimes(2);
   expect(send.mock.calls[0][1]?.skipPreflight).toBe(false);
   expect(send.mock.calls[0][0]).toEqual(send.mock.calls[1][0]);
+});
+
+it('shares a blockhash request when several players send at once', async () => {
+  const connection = new Connection('http://localhost:8899', 'processed');
+  const blockhash = Keypair.generate().publicKey.toBase58();
+  const read = vi.spyOn(connection, 'getLatestBlockhash').mockResolvedValue({ blockhash, lastValidBlockHeight: 10 });
+  await expect(Promise.all([recentBlockhash(connection), recentBlockhash(connection)])).resolves.toEqual([blockhash, blockhash]);
+  expect(read).toHaveBeenCalledTimes(1);
 });

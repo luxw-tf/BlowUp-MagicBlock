@@ -269,14 +269,15 @@ export function Creature({ id }: { id: PlayerId }) {
 
     // Position: authoritative render position with a short smoothing filter.
     const target = session.renderPos(id);
-    const k = 1 - Math.exp(-(id === session.localId ? 35 : 25) * dt);
+    const positionDt = Math.min(dtRaw, 0.25);
+    const k = 1 - Math.exp(-(id === session.localId ? 35 : 25) * positionDt);
     if (Math.hypot(target.x - a.smooth.x, target.z - a.smooth.z) > 3) a.smooth = { ...target };
     a.smooth.x += (target.x - a.smooth.x) * k;
     a.smooth.z += (target.z - a.smooth.z) * k;
     renderPos.set(id, { ...a.smooth });
 
-    const vx = (a.smooth.x - a.lastPos.x) / Math.max(dt, 1e-3);
-    const vz = (a.smooth.z - a.lastPos.z) / Math.max(dt, 1e-3);
+    const vx = (a.smooth.x - a.lastPos.x) / Math.max(dtRaw, 1e-3);
+    const vz = (a.smooth.z - a.lastPos.z) / Math.max(dtRaw, 1e-3);
     a.lastPos = { ...a.smooth };
     const measuredSpeed = Math.hypot(vx, vz);
     const speed = THREE.MathUtils.damp(drive.current.speed, measuredSpeed, 10, dt);

@@ -488,14 +488,14 @@ export function GameView({ session, onRematch, onMenu }: Props) {
         <Canvas
           shadows={settings.shadows ? 'soft' : false}
           dpr={[1, 1.25]}
-          gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.08 }}
+          gl={{ antialias: !settings.reducedEffects, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.08 }}
           camera={{ position: [0, 30, 25], near: 0.5, far: 400, fov: 30 }}
         >
           <Scene />
         </Canvas>
 
 
-        <Hud session={session} bubbles={bubbles} />
+        <Hud session={session} bubbles={bubbles} onMenu={onMenu} />
 
         <div className="feed">
           {feed.map((f) => (
@@ -681,7 +681,7 @@ function BombIndicator({ session }: { session: SessionLike }) {
 }
 
 /** HUD: high-frequency values are written to refs from a rAF loop. */
-function Hud({ session, bubbles }: { session: SessionLike; bubbles: Record<PlayerId, { text: string; key: number }> }) {
+function Hud({ session, bubbles, onMenu }: { session: SessionLike; bubbles: Record<PlayerId, { text: string; key: number }>; onMenu: () => void }) {
   const fuseText = useRef<HTMLDivElement>(null);
   /** the rope still to burn (an SVG path drawn from the spark to the bomb) and the spark riding its end */
   const ropeLive = useRef<SVGPathElement>(null);
@@ -787,7 +787,15 @@ function Hud({ session, bubbles }: { session: SessionLike; bubbles: Record<Playe
   const inv = me.inventory;
 
   let banner: React.ReactNode = null;
-  if (s.phase === 'countdown') banner = <div className="big-count">{Math.max(1, Math.ceil(s.phaseEndsAt - s.time))}</div>;
+  if (session.warmup) {
+    const until = session.warmup.countdownUntil;
+    const seconds = until === null ? null : Math.ceil((until - performance.now()) / 1000);
+    banner = session.warmup.error
+      ? <div className="phase-banner" role="alert">{session.warmup.error} <button className="btn" onClick={onMenu}>Back to menu</button></div>
+      : seconds !== null && seconds > 0
+      ? <div className="big-count">{seconds}</div>
+      : <div className="phase-banner"><span className="spinner" /> {seconds === null ? 'Waiting for players to load…' : 'Starting match…'}</div>;
+  } else if (s.phase === 'countdown') banner = <div className="big-count">{Math.max(1, Math.ceil(s.phaseEndsAt - s.time))}</div>;
   else if (s.phase === 'assigning')
     banner = (
       <div className="phase-banner">

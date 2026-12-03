@@ -57,6 +57,14 @@ export class Lobby {
     return [...this.matches.values()].filter((m) => !['finished', 'error'].includes(m.status)).length;
   }
 
+  markLoaded(matchId: string, ticket: string) {
+    const t = this.tickets.get(ticket);
+    const match = this.matches.get(matchId);
+    if (!match || t?.matchId !== matchId) return false;
+    match.markLoaded(t.human.identity);
+    return true;
+  }
+
   private newTicket(human: HumanJoin, status: Ticket['status']): Ticket {
     const t: Ticket = { id: newId(), human, createdAt: Date.now(), lastSeen: Date.now(), status, matchId: null, roomCode: null };
     this.tickets.set(t.id, t);

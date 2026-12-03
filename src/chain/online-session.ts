@@ -46,6 +46,7 @@ export interface LobbyMatchInfo {
   validator: string | null;
   slotMs: number;
   quickPlay?: boolean;
+  countdownMs?: number | null;
   roster: RosterEntry[];
   takeovers?: number[];
   result: Record<string, unknown> | null;
@@ -53,21 +54,26 @@ export interface LobbyMatchInfo {
 
 /** Remembered so a reload or crash can rejoin the same live match. */
 const ACTIVE_KEY = 'blowup.activeMatch';
-export function rememberActiveMatch(matchId: string | null) {
+export function rememberActiveMatch(matchId: string | null, ticket?: string) {
   try {
-    if (matchId) localStorage.setItem(ACTIVE_KEY, JSON.stringify({ matchId, at: Date.now() }));
+    if (matchId) localStorage.setItem(ACTIVE_KEY, JSON.stringify({ matchId, ticket, at: Date.now() }));
     else localStorage.removeItem(ACTIVE_KEY);
   } catch {
     // storage unavailable
   }
 }
-export function activeMatchId(): string | null {
+function activeMatch(): { matchId: string; ticket?: string; at: number } | null {
   try {
-    const r = JSON.parse(localStorage.getItem(ACTIVE_KEY) ?? 'null') as { matchId: string; at: number } | null;
-    return r && Date.now() - r.at < 15 * 60_000 ? r.matchId : null;
+    const r = JSON.parse(localStorage.getItem(ACTIVE_KEY) ?? 'null') as { matchId: string; ticket?: string; at: number } | null;
+    return r && Date.now() - r.at < 15 * 60_000 ? r : null;
   } catch {
     return null;
   }
+}
+export const activeMatchId = () => activeMatch()?.matchId ?? null;
+export function activeMatchTicket(matchId: string) {
+  const saved = activeMatch();
+  return saved?.matchId === matchId ? saved.ticket : undefined;
 }
 
 const SEND_INTERVAL_MS = 100;
@@ -98,12 +104,19 @@ export class OnlineSession implements SessionLike {
   private lastSentAt = 0;
   private lastSent: Vec2 | null = null;
   private transferInFlight = false;
+  private readonly positionsInFlight = new Set<Promise<unknown>>();
+  private renderSlot = 0;
   private vrfRequestedAt = 0;
   private vrfRequestedNonce = -1;
   private lastVrfPurpose = 0;
   private settlementPoll: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
-  private readonly remoteMotion = new Map<PlayerId, { from: Vec2; at: number; duration: number }>();
+  private readonly remoteMotion = new Map<PlayerId, { slot: number; pos: Vec2 }[]>();
+  warmup?: { countdownUntil: number | null; error: string | null };
+  private startupPoll: ReturnType<typeof setInterval> | null = null;
+  private sceneLoaded = false;
+  private readySent = false;
+  private startupPending = false;
   private synced = false;
   private reclaiming = false;
   private lastUpdateAt = 0;
@@ -121,6 +134,7 @@ export class OnlineSession implements SessionLike {
     session: Keypair,
     private readonly lobbyUrl = '',
     rejoin = false,
+    private readonly ticket?: string,
   ) {
     const seat = info.roster.find((r) => r.identity === identity.publicKey.toBase58());
     if (!seat) throw new Error('This match has no seat for you.');
@@ -133,7 +147,7 @@ export class OnlineSession implements SessionLike {
     this.clock.start();
     this.ix = instructions(this.er);
     this.mirror = new ChainMirror(info.roster, this.clock, new Set([seat.index]), info.matchPda, info.quickPlay);
-    rememberActiveMatch(info.id);
+    rememberActiveMatch(info.id, ticket);
     if (rejoin) void this.reclaim();
     this.online = {
       network: 'Solana devnet + MagicBlock Ephemeral Rollup',
@@ -148,6 +162,44 @@ export class OnlineSession implements SessionLike {
       error: null,
     };
     this.connect();
+    if (info.status === 'warmup' || info.status === 'starting') {
+      this.warmup = { countdownUntil: info.countdownMs == null ? null : performance.now() + info.countdownMs, error: null };
+      this.startupPoll = setInterval(() => void this.pollStartup(), 350);
+    }
+  }
+
+  markSceneLoaded() {
+    this.sceneLoaded = true;
+  }
+
+  private async pollStartup() {
+    if (this.disposed || !this.warmup || this.startupPending) return;
+    this.startupPending = true;
+    const url = `${this.lobbyUrl}/api/matches/${this.info.id}`;
+    try {
+      if (!this.readySent && this.ticket && this.sceneLoaded && this.synced && this.mirror.chain) {
+        const response = await fetch(`${url}/ready`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ticket: this.ticket }), signal: AbortSignal.timeout(3_000),
+        }).catch(() => null);
+        this.readySent = response?.ok === true;
+      }
+      const response = await fetch(url, { signal: AbortSignal.timeout(3_000) });
+      if (this.disposed) return;
+      const info = await response.json() as LobbyMatchInfo;
+      if (!response.ok || info.status === 'error' || info.status === 'finished' || info.status === 'settling') {
+        this.warmup = { countdownUntil: null, error: info.error ?? 'This match is no longer available.' };
+        rememberActiveMatch(null);
+      } else if (info.status === 'live') this.warmup = undefined;
+      else if (info.countdownMs != null && this.warmup.countdownUntil === null) {
+        this.warmup.countdownUntil = performance.now() + info.countdownMs;
+      }
+      if ((!this.warmup || this.warmup.error) && this.startupPoll) clearInterval(this.startupPoll);
+    } catch {
+      // A transient lobby failure should not prevent the next startup poll.
+    } finally {
+      this.startupPending = false;
+    }
   }
 
   get state() {
@@ -183,12 +235,13 @@ export class OnlineSession implements SessionLike {
           this.clock.observe(slot);
           const player = decodePlayer(data);
           const id = playerId(r.index);
-          const now = performance.now();
-          const previous = this.remoteMotion.get(id);
-          const from = { ...this.renderPos(id) };
           this.mirror.applyPlayer(player);
-          this.remoteMotion.set(id, { from, at: now, duration: previous ? Math.min(200, Math.max(50, now - previous.at)) : 0 });
-
+          const samples = this.remoteMotion.get(id) ?? [];
+          if (player.lastInputSlot > (samples.at(-1)?.slot ?? 0)) {
+            samples.push({ slot: player.lastInputSlot, pos: { ...getPlayer(this.state, id)!.pos } });
+            if (samples.length > 16) samples.shift();
+            this.remoteMotion.set(id, samples);
+          }
         }),
       );
     }
@@ -307,16 +360,30 @@ export class OnlineSession implements SessionLike {
     this.listeners.clear();
     this.clock.stop();
     if (this.settlementPoll) clearInterval(this.settlementPoll);
+    if (this.startupPoll) clearInterval(this.startupPoll);
     for (const unsub of this.subs) unsub();
   }
 
   renderPos(id: PlayerId): Vec2 {
     const p = getPlayer(this.state, id)!;
     if (id === this.localId && p.alive) return add(p.pos, scale(p.vel, Math.min(this.acc, TICK_DT)));
-    const motion = this.remoteMotion.get(id);
-    if (!motion?.duration) return p.pos;
-    const t = Math.min(1, (performance.now() - motion.at) / motion.duration);
-    return { x: motion.from.x + (p.pos.x - motion.from.x) * t, z: motion.from.z + (p.pos.z - motion.from.z) * t };
+    const samples = this.remoteMotion.get(id);
+    if (!samples?.length || !p.alive) return p.pos;
+    const renderSlot = this.renderSlot = Math.max(this.renderSlot, this.clock.now() - 180 / this.clock.slotMs);
+    const next = samples.findIndex((sample) => sample.slot >= renderSlot);
+    if (next === 0) return samples[0].pos;
+    if (next > 0) {
+      const a = samples[next - 1], b = samples[next];
+      return add(a.pos, scale(sub(b.pos, a.pos), (renderSlot - a.slot) / (b.slot - a.slot)));
+    }
+    const latest = samples.at(-1)!;
+    const previous = samples.at(-2);
+    if (!previous) return latest.pos;
+    const movement = sub(latest.pos, previous.pos);
+    const interval = (latest.slot - previous.slot) * this.clock.slotMs;
+    const ahead = Math.min(100, Math.max(0, (renderSlot - latest.slot) * this.clock.slotMs));
+    const projected = add(latest.pos, scale(movement, Math.min(ahead / interval, 0.8 / Math.max(len(movement), 0.001))));
+    return circleBlocked(projected, CONFIG.playerRadius) ? latest.pos : projected;
   }
 
   update(dt: number) {
@@ -340,7 +407,8 @@ export class OnlineSession implements SessionLike {
     const me = this.me();
 
     const frame = this.sampler?.();
-    if (frame && me.alive && s.phase !== 'finished') {
+    const playing = this.mirror.chain !== null && this.mirror.chain.phase !== PHASE.LOBBY && s.phase !== 'finished';
+    if (frame && me.alive && playing) {
       predictMovement(s, me, { ...frame, seq: 0 });
       if (!this.transferInFlight && holderCanAct(s, me)) {
         if (frame.tag) {
@@ -356,7 +424,7 @@ export class OnlineSession implements SessionLike {
       const h = getPlayer(s, s.bomb.holderId);
       if (h) h.stats.timeHolding += TICK_DT;
     }
-    if (me.alive && s.phase !== 'finished') this.sendPosition(false);
+    if (me.alive && playing) this.sendPosition(false);
 
     const events = [...this.queued, ...drainEvents(s)];
     this.queued = [];
@@ -364,6 +432,7 @@ export class OnlineSession implements SessionLike {
   }
 
   private sendPosition(force: boolean) {
+    if (this.positionsInFlight.size >= 3 || this.transferInFlight) return;
     const me = this.me();
     const now = performance.now();
     if (!force && now - this.lastSentAt < SEND_INTERVAL_MS) return;
@@ -372,10 +441,12 @@ export class OnlineSession implements SessionLike {
     this.lastSentAt = now;
     this.lastSent = { ...me.pos };
     const seq = ++this.seq;
-    void this.ix
+    const sending = this.ix
       .submitInput(this.session.publicKey, this.match, this.myIndex, seq, unitsToMm(me.pos.x), unitsToMm(me.pos.z))
       .then((ix) => sendTx(this.er, [ix], [], this.session))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { this.positionsInFlight.delete(sending); });
+    this.positionsInFlight.add(sending);
   }
 
   /** Transfer with our freshest position in the same transaction, so the range check sees it. */
@@ -386,6 +457,8 @@ export class OnlineSession implements SessionLike {
     this.lastSentAt = performance.now();
     this.lastSent = { ...me.pos };
     void (async () => {
+      await Promise.all(this.positionsInFlight);
+      if (this.disposed || !me.alive || !holderCanAct(this.state, me)) return;
       const ixs = [
         await this.ix.submitInput(this.session.publicKey, this.match, this.myIndex, seq, unitsToMm(me.pos.x), unitsToMm(me.pos.z)),
         await this.ix.transfer(this.session.publicKey, this.match, this.myIndex, target, method),

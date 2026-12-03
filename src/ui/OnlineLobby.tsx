@@ -44,7 +44,7 @@ export function OnlineLobby({ profile, walletProof, onReady, onCancel }: { profi
       }
       if (!matchId) return;
       setStatus('creating');
-      const session = await waitForMatch(matchId, keys, () => cancelled, setStatus);
+      const session = await waitForMatch(matchId, keys, t, () => cancelled, setStatus);
       if (session && !handedOff.current) {
         handedOff.current = true;
         onReady(session);

@@ -1,4 +1,4 @@
-import { guestKeys, OnlineSession, type LobbyMatchInfo } from '../chain/online-session';
+import { activeMatchTicket, guestKeys, OnlineSession, type LobbyMatchInfo } from '../chain/online-session';
 import type { Profile } from '../state/settings';
 import type { WalletProof } from '../chain/wallet-link';
 
@@ -39,10 +39,11 @@ export const SETUP_STEPS: { status: string; label: string }[] = [
   { status: 'starting', label: 'drawing the first bomb holder' },
 ];
 
-/** Poll a match until it is live on the rollup, then open an OnlineSession. */
+/** Enter as soon as the delegated arena is available for warm-up. */
 export async function waitForMatch(
   matchId: string,
   keys: GuestKeys,
+  ticket: string,
   cancelled: () => boolean,
   onStatus: (status: string) => void,
 ): Promise<OnlineSession | null> {
@@ -53,8 +54,8 @@ export async function waitForMatch(
     onStatus(m.status);
     if (m.status === 'error') throw new Error(m.error ?? 'match setup failed');
     if (m.status === 'finished' || m.status === 'settling') throw new Error('That match has already ended.');
-    if (m.status === 'live' && m.erUrl) {
-      return new OnlineSession(m, keys.identity, keys.session, LOBBY_URL);
+    if (['warmup', 'starting', 'live'].includes(m.status) && m.erUrl) {
+      return new OnlineSession(m, keys.identity, keys.session, LOBBY_URL, false, ticket);
     }
     await new Promise((r) => setTimeout(r, 400));
   }
@@ -65,7 +66,7 @@ export async function waitForMatch(
 /** Rejoin a live match after a reload: same identity, fresh session key. */
 export async function rejoinMatch(matchId: string): Promise<OnlineSession> {
   const m = await api<LobbyMatchInfo>(`/api/matches/${matchId}`);
-  if (m.status !== 'live' || !m.erUrl) throw new Error('That match is no longer live.');
+  if (!['warmup', 'starting', 'live'].includes(m.status) || !m.erUrl) throw new Error('That match is no longer live.');
   const keys = guestKeys();
-  return new OnlineSession(m, keys.identity, keys.session, LOBBY_URL, true);
+  return new OnlineSession(m, keys.identity, keys.session, LOBBY_URL, true, activeMatchTicket(matchId));
 }

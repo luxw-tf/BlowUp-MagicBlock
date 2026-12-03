@@ -815,9 +815,18 @@ function SnowTracks() {
  */
 function Prewarm() {
   const { gl, scene, camera } = useThree();
+  const { session } = useGame();
   const frame = useRef(0);
   useFrame(() => {
     const f = ++frame.current;
+    if (session.online) {
+      // Let the first scene frame render while the lobby is still holding the fuse.
+      // Warm visible shaders without synchronous compile passes during the match.
+      if (f === 2) {
+        void gl.compileAsync(scene, camera).catch(() => {}).finally(() => session.markSceneLoaded?.());
+      }
+      return;
+    }
     if (f !== 8 && f !== 90) return;
     const hidden: THREE.Object3D[] = [];
     scene.traverse((o) => {
